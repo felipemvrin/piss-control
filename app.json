@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "PISS CONTROL",
+    "slug": "piss-control",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSMotionUsageDescription": "PISS CONTROL utiliza el movimiento del teléfono para controlar la mira durante el juego."
+      }
+    },
+    "plugins": [
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "PISS CONTROL utiliza el movimiento del teléfono para controlar la mira durante el juego."
+        }
+      ]
+    ]
+  }
+}
