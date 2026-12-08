@@ -24,11 +24,25 @@ export function levelForScore(total: number) {
 export async function loadProgress(): Promise<Progress> {
   const stored = await AsyncStorage.getItem(key);
   if (!stored) return { total: 0, record: 0 };
-  const value = JSON.parse(stored);
-  if (!Number.isFinite(value.total) || !Number.isFinite(value.record) || value.total < 0 || value.record < 0) {
+  let value: unknown;
+  try {
+    value = JSON.parse(stored);
+  } catch {
     return { total: 0, record: 0 };
   }
-  return { total: value.total, record: value.record };
+  if (!value || typeof value !== 'object') return { total: 0, record: 0 };
+  const { total, record } = value as Partial<Progress>;
+  if (
+    typeof total !== 'number' ||
+    typeof record !== 'number' ||
+    !Number.isFinite(total) ||
+    !Number.isFinite(record) ||
+    total < 0 ||
+    record < 0
+  ) {
+    return { total: 0, record: 0 };
+  }
+  return { total, record };
 }
 
 export function saveProgress(progress: Progress) {

@@ -44,4 +44,8 @@ test('progression unlocks at thresholds and persists record and total', async ()
   assert.deepEqual(await loadProgress(), { total: 360, record: 96 });
   stored = '{"total":-1,"record":4}';
   assert.deepEqual(await loadProgress(), { total: 0, record: 0 });
+  stored = 'null';
+  assert.deepEqual(await loadProgress(), { total: 0, record: 0 });
+  stored = '{';
+  assert.deepEqual(await loadProgress(), { total: 0, record: 0 });
 });
