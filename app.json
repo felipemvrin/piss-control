@@ -10,6 +10,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.felipemarin.pisscontrol",
+      "icon": "./assets/icon.png",
       "infoPlist": {
         "NSMotionUsageDescription": "PISS CONTROL utiliza el movimiento del teléfono para controlar la mira durante el juego."
       }
