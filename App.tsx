@@ -54,7 +54,8 @@ export default function App() {
   const [stability, setStability] = useState(100);
   const [progress, setProgress] = useState<Progress>({ total: 0, record: 0 });
   const progressRef = useRef<Progress>({ total: 0, record: 0 });
-  const [progressLoaded, setProgressLoaded] = useState(false);
+  const [progressStatus, setProgressStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saveError, setSaveError] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const transitionOpacity = useRef(new Animated.Value(0)).current;
@@ -70,13 +71,12 @@ export default function App() {
       setProgress(saved);
       sceneRef.current?.setLevel(levelForScore(saved.total));
       audioRef.current?.setLevel(levelForScore(saved.total));
+      setProgressStatus('loaded');
     }).catch(() => {
-      if (active) setSaveError(true);
-    }).finally(() => {
-      if (active) setProgressLoaded(true);
+      if (active) setProgressStatus('error');
     });
     return () => { active = false; };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     const audio = new AudioManager();
@@ -385,11 +385,15 @@ export default function App() {
             <View style={[styles.powerFill, { width: `${power}%` }]} />
             <View style={styles.powerTarget} />
           </View></>}
-          <Text style={styles.message}>{message}</Text>
+          <Text style={styles.message}>{mode === 'ready' && progressStatus === 'error' ? 'NO SE PUDO CARGAR EL PROGRESO' : message}</Text>
 
           {mode === 'ready' && (
-            <Pressable style={styles.primaryButton} onPress={calibrate} disabled={!progressLoaded}>
-              <Text style={styles.primaryButtonText}>{!progressLoaded ? 'CARGANDO' : Platform.OS === 'web' ? 'JUGAR' : sensorAvailable ? 'CALIBRAR Y JUGAR' : 'ESPERANDO SENSOR'}</Text>
+            <Pressable
+              style={styles.primaryButton}
+              onPress={progressStatus === 'error' ? () => { setProgressStatus('loading'); setLoadAttempt((attempt) => attempt + 1); } : calibrate}
+              disabled={progressStatus === 'loading'}
+            >
+              <Text style={styles.primaryButtonText}>{progressStatus === 'loading' ? 'CARGANDO' : progressStatus === 'error' ? 'REINTENTAR' : Platform.OS === 'web' ? 'JUGAR' : sensorAvailable ? 'CALIBRAR Y JUGAR' : 'ESPERANDO SENSOR'}</Text>
             </Pressable>
           )}
 

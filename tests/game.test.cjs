@@ -49,3 +49,21 @@ test('progression unlocks at thresholds and persists record and total', async ()
   stored = '{';
   assert.deepEqual(await loadProgress(), { total: 0, record: 0 });
 });
+
+test('a failed progress read can be retried without overwriting stored progress', async () => {
+  let fails = true;
+  const stored = '{"total":360,"record":96}';
+  const storage = {
+    getItem: async () => {
+      if (fails) throw new Error('storage unavailable');
+      return stored;
+    },
+    setItem: async () => { throw new Error('unexpected write'); },
+  };
+  const { loadProgress } = loadTypeScript('src/game/progression.ts', {
+    '@react-native-async-storage/async-storage': storage,
+  });
+  await assert.rejects(loadProgress(), /storage unavailable/);
+  fails = false;
+  assert.deepEqual(await loadProgress(), { total: 360, record: 96 });
+});
