@@ -8,11 +8,15 @@
     "web": "expo start --web",
     "ios": "expo start --ios",
     "android": "expo start --android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
     "@expo/metro-runtime": "~57.0.19",
+    "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~57.0.0",
+    "expo-asset": "~57.0.22",
+    "expo-audio": "~57.0.5",
     "expo-gl": "~57.0.5",
     "expo-haptics": "~57.0.2",
     "expo-sensors": "~57.0.3",

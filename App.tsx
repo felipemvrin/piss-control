@@ -7,6 +7,8 @@ import {
   SafeAreaView,
   useWindowDimensions,
   Platform,
+  Animated,
+  AppState,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GLView } from 'expo-gl';
@@ -14,15 +16,17 @@ import { DeviceMotion } from 'expo-sensors';
 import * as Haptics from 'expo-haptics';
 import { BathroomScene } from './src/game/BathroomScene';
 import { AimState, MotionSample, normalizeAim } from './src/game/aim';
+import { AudioManager } from './src/audio/AudioManager';
+import { levelForScore, levels, loadProgress, saveProgress, type Progress } from './src/game/progression';
 
-type GameMode = 'ready' | 'playing' | 'paused' | 'result';
+type GameMode = 'intro' | 'ready' | 'transition' | 'playing' | 'action' | 'paused' | 'result';
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
 export default function App() {
   const { width, height } = useWindowDimensions();
-  const [mode, setMode] = useState<GameMode>('ready');
+  const [mode, setMode] = useState<GameMode>('intro');
   const [sensorAvailable, setSensorAvailable] = useState(false);
   const [calibrated, setCalibrated] = useState(false);
   const [aim, setAim] = useState<AimState>({ x: 0, y: 0 });
@@ -37,6 +41,57 @@ export default function App() {
   const chargingRef = useRef(false);
   const modeRef = useRef<GameMode>('ready');
   const sceneRef = useRef<BathroomScene | null>(null);
+  const audioRef = useRef<AudioManager | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [musicVolume, setMusicVolume] = useState(0.5);
+  const [effectsVolume, setEffectsVolume] = useState(0.7);
+  const actionStarted = useRef(0);
+  const actionTotal = useRef(0);
+  const actionSamples = useRef(0);
+  const [remaining, setRemaining] = useState(5);
+  const [reticle, setReticle] = useState({ x: 0.5, y: 0.5 });
+  const [stability, setStability] = useState(100);
+  const [progress, setProgress] = useState<Progress>({ total: 0, record: 0 });
+  const progressRef = useRef<Progress>({ total: 0, record: 0 });
+  const [progressLoaded, setProgressLoaded] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+  const transitionOpacity = useRef(new Animated.Value(0)).current;
+  const [levelTransition, setLevelTransition] = useState(false);
+
+  useEffect(() => () => transitionOpacity.stopAnimation(), [transitionOpacity]);
+
+  useEffect(() => {
+    let active = true;
+    loadProgress().then((saved) => {
+      if (!active) return;
+      progressRef.current = saved;
+      setProgress(saved);
+      sceneRef.current?.setLevel(levelForScore(saved.total));
+      audioRef.current?.setLevel(levelForScore(saved.total));
+    }).catch(() => {
+      if (active) setSaveError(true);
+    }).finally(() => {
+      if (active) setProgressLoaded(true);
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const audio = new AudioManager();
+    audioRef.current = audio;
+    audio.setLevel(levelForScore(progressRef.current.total));
+    audio.play('ambient');
+    return () => {
+      audioRef.current = null;
+      audio.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    audioRef.current?.setVolumes(musicVolume, effectsVolume, muted);
+  }, [musicVolume, effectsVolume, muted]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -44,12 +99,13 @@ export default function App() {
 
   useEffect(() => {
     powerRef.current = power;
+    sceneRef.current?.setPower(power);
   }, [power]);
 
   useEffect(() => {
     if (Platform.OS === 'web') {
       const onKeyDown = (event: KeyboardEvent) => {
-        if (modeRef.current !== 'playing') return;
+        if (modeRef.current !== 'playing' && modeRef.current !== 'action') return;
         const key = event.key.toLowerCase();
         const horizontal = key === 'arrowleft' || key === 'a' ? -1 : key === 'arrowright' || key === 'd' ? 1 : 0;
         const vertical = key === 'arrowup' || key === 'w' ? 1 : key === 'arrowdown' || key === 's' ? -1 : 0;
@@ -59,6 +115,7 @@ export default function App() {
           x: clamp(aimRef.current.x + horizontal * 0.1, -1, 1),
           y: clamp(aimRef.current.y + vertical * 0.1, -1, 1),
         };
+        setStability(Math.round(clamp(100 - Math.hypot(next.x - aimRef.current.x, next.y - aimRef.current.y) * 250, 0, 100)));
         aimRef.current = next;
         setAim(next);
       };
@@ -80,8 +137,10 @@ export default function App() {
         gamma: rotation.gamma * (180 / Math.PI),
       };
       latestSample.current = sample;
-      if (neutral.current && modeRef.current === 'playing') {
-        const next = normalizeAim(sample, neutral.current, aimRef.current);
+      if (neutral.current && (modeRef.current === 'playing' || modeRef.current === 'action')) {
+        const difficulty = levels[levelForScore(progressRef.current.total)];
+        const next = normalizeAim(sample, neutral.current, aimRef.current, difficulty.sensitivity, difficulty.smoothing);
+        setStability(Math.round(clamp(100 - Math.hypot(next.x - aimRef.current.x, next.y - aimRef.current.y) * 250, 0, 100)));
         aimRef.current = next;
         setAim(next);
       }
@@ -101,11 +160,14 @@ export default function App() {
   }, [charging, mode]);
 
   const calibrate = useCallback(async () => {
+    audioRef.current?.unlock();
+    audioRef.current?.play('chime');
     if (Platform.OS === 'web') {
       aimRef.current = { x: 0, y: 0 };
       setAim({ x: 0, y: 0 });
       setCalibrated(true);
-      setMode('playing');
+      setMode('transition');
+      sceneRef.current?.setView('down', () => setMode('playing'));
       setMessage('OBJETIVO: CENTRO DEL INODORO');
       return;
     }
@@ -118,7 +180,8 @@ export default function App() {
     aimRef.current = { x: 0, y: 0 };
     setAim({ x: 0, y: 0 });
     setCalibrated(true);
-    setMode('playing');
+    setMode('transition');
+    sceneRef.current?.setView('down', () => setMode('playing'));
     setMessage('OBJETIVO: CENTRO DEL INODORO');
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   }, []);
@@ -127,6 +190,7 @@ export default function App() {
     if (Platform.OS === 'web') {
       aimRef.current = { x: 0, y: 0 };
       setAim({ x: 0, y: 0 });
+      setStability(100);
       return;
     }
     const sample = latestSample.current;
@@ -134,6 +198,7 @@ export default function App() {
     neutral.current = { ...sample };
     aimRef.current = { x: 0, y: 0 };
     setAim({ x: 0, y: 0 });
+    setStability(100);
     await Haptics.selectionAsync();
   }, []);
 
@@ -141,6 +206,7 @@ export default function App() {
     if (mode !== 'playing') return;
     chargingRef.current = true;
     setCharging(true);
+    powerRef.current = 0;
     setPower(0);
   };
 
@@ -149,22 +215,82 @@ export default function App() {
     setCharging(false);
   };
 
-  const takeShot = async () => {
-    if (mode !== 'playing') return;
-    chargingRef.current = false;
-    setCharging(false);
-    const distance = Math.sqrt(aimRef.current.x ** 2 + aimRef.current.y ** 2);
-    const accuracy = clamp(100 - distance * 72, 0, 100);
-    const powerFactor = 1 - Math.abs(powerRef.current - 62) / 100;
-    const result = Math.round(accuracy * Math.max(0.2, powerFactor));
+  const finishAction = useCallback(async () => {
+    if (modeRef.current !== 'action') return;
+    modeRef.current = 'result';
+    sceneRef.current?.setAction(false);
+    audioRef.current?.stop('liquid');
+    const average = actionSamples.current ? actionTotal.current / actionSamples.current : 0;
+    const result = Math.round(average * Math.min(1, (Date.now() - actionStarted.current) / 5000));
+    audioRef.current?.playResult(result);
+    const previous = progressRef.current;
+    const next = { total: previous.total + result, record: Math.max(previous.record, result) };
+    progressRef.current = next;
+    setProgress(next);
+    void saveProgress(next).then(() => setSaveError(false)).catch(() => setSaveError(true));
+    const newLevel = levelForScore(next.total);
+    if (newLevel > levelForScore(previous.total)) {
+      setAnnouncement(levels[newLevel].name);
+      setLevelTransition(true);
+      Animated.timing(transitionOpacity, { toValue: 1, duration: 450, useNativeDriver: true }).start(({ finished }) => {
+        if (!finished) return;
+        sceneRef.current?.setLevel(newLevel);
+        audioRef.current?.setLevel(newLevel);
+        Animated.sequence([
+          Animated.delay(650),
+          Animated.timing(transitionOpacity, { toValue: 0, duration: 450, useNativeDriver: true }),
+        ]).start(({ finished: completed }) => { if (completed) setLevelTransition(false); });
+      });
+    }
     setScore(result);
     setMode('result');
     setMessage(result >= 80 ? '¡PRECISIÓN LEGENDARIA!' : result >= 50 ? 'BASTANTE DECENTE' : 'MISIÓN COMPLICADA');
     if (Platform.OS !== 'web') await Haptics.notificationAsync(
-      result >= 70
-        ? Haptics.NotificationFeedbackType.Success
-        : Haptics.NotificationFeedbackType.Warning,
+      result >= 70 ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Warning,
     );
+  }, [transitionOpacity]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        audioRef.current?.stop('ambient');
+        if (modeRef.current === 'action') void finishAction();
+      } else if (state === 'active') {
+        audioRef.current?.play('ambient');
+      }
+    });
+    return () => subscription.remove();
+  }, [finishAction]);
+
+  useEffect(() => {
+    if (mode !== 'action') return;
+    const timer = setInterval(() => {
+      const distance = Math.sqrt(aimRef.current.x ** 2 + aimRef.current.y ** 2);
+      const difficulty = levels[levelForScore(progressRef.current.total)];
+      const accuracy = clamp(100 - distance * 72 / difficulty.target, 0, 100);
+      const powerFactor = 1 - Math.abs(powerRef.current - 62) / 100;
+      actionTotal.current += accuracy * Math.max(0.2, powerFactor);
+      actionSamples.current += 1;
+      const seconds = Math.max(0, 5 - (Date.now() - actionStarted.current) / 1000);
+      setRemaining(seconds);
+      if (seconds === 0) void finishAction();
+    }, 100);
+    return () => clearInterval(timer);
+  }, [mode, finishAction]);
+
+  const takeShot = () => {
+    if (mode !== 'playing') return;
+    chargingRef.current = false;
+    setCharging(false);
+    actionTotal.current = 0;
+    actionSamples.current = 0;
+    actionStarted.current = Date.now();
+    setRemaining(5);
+    modeRef.current = 'action';
+    setMode('action');
+    sceneRef.current?.setAction(true, powerRef.current);
+    audioRef.current?.play('chime');
+    audioRef.current?.play('liquid');
   };
 
   const restart = () => {
@@ -176,74 +302,94 @@ export default function App() {
     neutral.current = null;
     aimRef.current = { x: 0, y: 0 };
     setAim({ x: 0, y: 0 });
+    setStability(100);
     setMessage('CALIBRA PARA COMENZAR');
+    setAnnouncement('');
+    sceneRef.current?.setView('front');
   };
 
   const onContextCreate = async (gl: any) => {
+    sceneRef.current?.dispose();
     const scene = new BathroomScene(gl, width, height);
     sceneRef.current = scene;
+    scene.setLevel(levelForScore(progressRef.current.total));
     scene.setAim(aimRef.current);
+    scene.setPower(powerRef.current);
+    scene.setReticleCallback((x, y) => setReticle({ x, y }));
+    scene.startIntro(() => setMode('ready'), (sound) => audioRef.current?.play(sound));
     scene.start();
   };
+
+  useEffect(() => () => sceneRef.current?.dispose(), []);
 
   useEffect(() => {
     sceneRef.current?.setAim(aim);
   }, [aim]);
 
-  const reticleLeft = width / 2 + aim.x * width * 0.18 - 13;
-  const reticleTop = height * 0.43 - aim.y * height * 0.12 - 13;
+  useEffect(() => {
+    sceneRef.current?.resize(width, height);
+  }, [width, height]);
+
+  const reticleLeft = reticle.x * width - 13;
+  const reticleTop = reticle.y * height - 13;
 
   return (
     <View style={styles.root}>
       <StatusBar hidden />
       <GLView style={StyleSheet.absoluteFill} onContextCreate={onContextCreate} />
+      {(mode === 'playing' || mode === 'action') && <View pointerEvents="none" style={[styles.reticle, { left: reticleLeft, top: reticleTop }]}>
+        <View style={styles.reticleHorizontal} />
+        <View style={styles.reticleVertical} />
+        <View style={styles.reticleCore} />
+      </View>}
       <SafeAreaView pointerEvents="box-none" style={styles.overlay}>
         <View style={styles.topBar}>
           <View>
             <Text style={styles.brand}>PISS CONTROL</Text>
-            <Text style={styles.eyebrow}>BATHROOM SIMULATOR · BUILD 0.1</Text>
+            <Text style={styles.eyebrow}>BATHROOM SIMULATOR · BUILD 0.2</Text>
           </View>
-          <View style={styles.statusPill}>
+          <Pressable style={styles.statusPill} onPress={() => { audioRef.current?.unlock(); setSettingsOpen((open) => !open); }} accessibilityLabel="Configuración de audio">
             <View style={[styles.dot, { backgroundColor: sensorAvailable || Platform.OS === 'web' ? '#B7F34A' : '#F87171' }]} />
-            <Text style={styles.statusText}>{Platform.OS === 'web' ? 'TECLADO' : sensorAvailable ? 'MOTION ON' : 'NO SENSOR'}</Text>
-          </View>
+            <Text style={styles.statusText}>AUDIO {muted ? 'OFF' : 'ON'} · ⚙</Text>
+          </Pressable>
         </View>
 
-        <View style={styles.objective}>
-          <Text style={styles.objectiveLabel}>OBJETIVO</Text>
-          <Text style={styles.objectiveText}>CENTRA LA MIRA</Text>
-        </View>
+        {settingsOpen && <View style={styles.settings}>
+          <Pressable onPress={() => setMuted((value) => !value)}><Text style={styles.settingsText}>{muted ? 'ACTIVAR SONIDO' : 'SILENCIAR'}</Text></Pressable>
+          <Pressable onPress={() => setMusicVolume((value) => value >= 1 ? 0 : Math.min(1, value + 0.25))}><Text style={styles.settingsText}>AMBIENTE {Math.round(musicVolume * 100)}%</Text></Pressable>
+          <Pressable onPress={() => setEffectsVolume((value) => value >= 1 ? 0 : Math.min(1, value + 0.25))}><Text style={styles.settingsText}>EFECTOS {Math.round(effectsVolume * 100)}%</Text></Pressable>
+        </View>}
 
-        <View pointerEvents="none" style={[styles.reticle, { left: reticleLeft, top: reticleTop }]}>
-          <View style={styles.reticleHorizontal} />
-          <View style={styles.reticleVertical} />
-          <View style={styles.reticleCore} />
-        </View>
+        {mode !== 'intro' && <View style={styles.objective}>
+          <Text style={styles.objectiveLabel}>NIVEL {levelForScore(progress.total) + 1} · {levels[levelForScore(progress.total)].name.toUpperCase()}</Text>
+          <Text style={styles.objectiveText}>{announcement ? `DESBLOQUEADO: ${announcement.toUpperCase()}` : `${levels[levelForScore(progress.total)].difficulty.toUpperCase()} · CENTRA LA MIRA`}</Text>
+        </View>}
 
         <View style={styles.bottomPanel}>
-          <View style={styles.metricsRow}>
+          {mode === 'intro' ? <Pressable style={styles.secondaryButton} onPress={() => { audioRef.current?.unlock(); sceneRef.current?.skipIntro(); }}><Text style={styles.secondaryButtonText}>SALTAR INTRO</Text></Pressable> : <>
+          {(mode === 'playing' || mode === 'action') && <><View style={styles.metricsRow}>
             <View style={styles.metric}>
               <Text style={styles.metricLabel}>ESTABILIDAD</Text>
-              <Text style={styles.metricValue}>{Math.round(100 - Math.sqrt(aim.x ** 2 + aim.y ** 2) * 45)}%</Text>
+              <Text style={styles.metricValue}>{stability}%</Text>
             </View>
             <View style={[styles.metric, styles.metricCenter]}>
               <Text style={styles.metricLabel}>POTENCIA</Text>
               <Text style={styles.metricValue}>{Math.round(power)}%</Text>
             </View>
             <View style={styles.metric}>
-              <Text style={styles.metricLabel}>RÉCORD</Text>
-              <Text style={styles.metricValue}>—</Text>
+              <Text style={styles.metricLabel}>PRECISIÓN</Text>
+              <Text style={styles.metricValue}>{Math.round(clamp(100 - Math.hypot(aim.x, aim.y) * 72 / levels[levelForScore(progress.total)].target, 0, 100))}%</Text>
             </View>
           </View>
           <View style={styles.powerTrack}>
             <View style={[styles.powerFill, { width: `${power}%` }]} />
             <View style={styles.powerTarget} />
-          </View>
+          </View></>}
           <Text style={styles.message}>{message}</Text>
 
           {mode === 'ready' && (
-            <Pressable style={styles.primaryButton} onPress={calibrate}>
-              <Text style={styles.primaryButtonText}>{Platform.OS === 'web' ? 'JUGAR' : sensorAvailable ? 'CALIBRAR Y JUGAR' : 'ESPERANDO SENSOR'}</Text>
+            <Pressable style={styles.primaryButton} onPress={calibrate} disabled={!progressLoaded}>
+              <Text style={styles.primaryButtonText}>{!progressLoaded ? 'CARGANDO' : Platform.OS === 'web' ? 'JUGAR' : sensorAvailable ? 'CALIBRAR Y JUGAR' : 'ESPERANDO SENSOR'}</Text>
             </Pressable>
           )}
 
@@ -268,20 +414,30 @@ export default function App() {
             </View>
           )}
 
+          {mode === 'action' && (
+            <Pressable style={styles.fireButton} onPress={finishAction}>
+              <Text style={styles.fireButtonText}>STOP</Text>
+              <Text style={styles.chargeSubtext}>{remaining.toFixed(1)} s</Text>
+            </Pressable>
+          )}
+
           {mode === 'result' && (
-            <View style={styles.resultRow}>
+            <><Text style={styles.message}>{levels[levelForScore(progress.total) + 1] ? `${progress.total} / ${levels[levelForScore(progress.total) + 1].threshold} PUNTOS PARA EL SIGUIENTE BAÑO` : `${progress.total} PUNTOS · NIVEL MÁXIMO`}{saveError ? ' · ERROR AL GUARDAR' : ''}</Text><View style={styles.resultRow}>
               <View style={styles.scoreCard}>
                 <Text style={styles.metricLabel}>PUNTUACIÓN</Text>
                 <Text style={styles.scoreValue}>{score ?? 0}</Text>
               </View>
-              <Pressable style={styles.primaryButtonCompact} onPress={restart}>
+              <Pressable style={styles.primaryButtonCompact} onPress={restart} disabled={levelTransition}>
                 <Text style={styles.primaryButtonText}>OTRO INTENTO ↻</Text>
               </Pressable>
-            </View>
+            </View></>
           )}
+          {mode === 'result' && <Text style={styles.message}>RÉCORD: {progress.record}</Text>}
           <Text style={styles.footer}>SIMULACIÓN ARCADE · TODO BAJO CONTROL (CASI)</Text>
+          </>}
         </View>
       </SafeAreaView>
+      <Animated.View pointerEvents="none" style={[styles.transitionOverlay, { opacity: transitionOpacity }]}><Text style={styles.transitionText}>{announcement.toUpperCase()}</Text></Animated.View>
     </View>
   );
 }
@@ -295,6 +451,10 @@ const styles = StyleSheet.create({
   statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#171D1D', borderColor: '#3B4541', borderWidth: 1, borderRadius: 30, paddingHorizontal: 10, paddingVertical: 7 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   statusText: { color: '#D8DFD8', fontSize: 9, fontWeight: '800', letterSpacing: 1 },
+  settings: { alignSelf: 'flex-end', backgroundColor: '#171D1D', padding: 14, gap: 14, borderRadius: 8 },
+  settingsText: { color: '#F5F5F0', fontSize: 11, fontWeight: '800' },
+  transitionOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#15191A', justifyContent: 'center', alignItems: 'center', padding: 28 },
+  transitionText: { color: '#B7F34A', fontSize: 22, fontWeight: '900', textAlign: 'center' },
   objective: { alignSelf: 'center', marginTop: 18, alignItems: 'center', backgroundColor: 'rgba(12,17,17,0.65)', paddingHorizontal: 16, paddingVertical: 9, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   objectiveLabel: { color: '#B7F34A', fontSize: 9, fontWeight: '900', letterSpacing: 2 },
   objectiveText: { color: '#F5F5F0', fontSize: 13, fontWeight: '800', letterSpacing: 1, marginTop: 3 },

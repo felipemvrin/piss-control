@@ -8,13 +8,13 @@ export function normalizeAim(
   current: MotionSample,
   neutral: MotionSample,
   previous: AimState,
+  sensitivity = 1.15,
+  smoothing = 0.16,
 ): AimState {
-  const sensitivity = 1.15;
   const maxTilt = 22;
   const rawX = deadZone(((current.gamma - neutral.gamma) * sensitivity) / maxTilt);
   const rawY = deadZone(((current.beta - neutral.beta) * sensitivity) / maxTilt);
   const target = { x: clamp(rawX, -1, 1), y: clamp(rawY, -1, 1) };
-  const smoothing = 0.16;
   return {
     x: previous.x + (target.x - previous.x) * smoothing,
     y: previous.y + (target.y - previous.y) * smoothing,

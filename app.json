@@ -2,12 +2,14 @@
   "expo": {
     "name": "PISS CONTROL",
     "slug": "piss-control",
+    "owner": "felipemarin",
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
+      "bundleIdentifier": "com.felipemarin.pisscontrol",
       "infoPlist": {
         "NSMotionUsageDescription": "PISS CONTROL utiliza el movimiento del teléfono para controlar la mira durante el juego."
       }
@@ -18,7 +20,21 @@
         {
           "motionPermission": "PISS CONTROL utiliza el movimiento del teléfono para controlar la mira durante el juego."
         }
-      ]
-    ]
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "a454d132-7969-4c1a-8e7a-8ac115f9e99a"
+      }
+    }
   }
 }
