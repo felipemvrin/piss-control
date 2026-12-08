@@ -10,10 +10,13 @@ export function normalizeAim(
   previous: AimState,
   sensitivity = 1.15,
   smoothing = 0.16,
+  threshold = 0.035,
+  invertX = false,
+  invertY = false,
 ): AimState {
   const maxTilt = 22;
-  const rawX = deadZone(((current.gamma - neutral.gamma) * sensitivity) / maxTilt);
-  const rawY = deadZone(((current.beta - neutral.beta) * sensitivity) / maxTilt);
+  const rawX = deadZone(((current.gamma - neutral.gamma) * sensitivity * (invertX ? -1 : 1)) / maxTilt, threshold);
+  const rawY = deadZone(((current.beta - neutral.beta) * sensitivity * (invertY ? -1 : 1)) / maxTilt, threshold);
   const target = { x: clamp(rawX, -1, 1), y: clamp(rawY, -1, 1) };
   return {
     x: previous.x + (target.x - previous.x) * smoothing,

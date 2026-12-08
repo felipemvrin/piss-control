@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import Renderer from 'expo-three/build/Renderer';
 import type { AimState } from './aim';
 import { levels } from './progression';
+import { StreamEffects } from './StreamEffects';
+import { classifyImpact, type Impact } from './streamPhysics';
+import { bathroomConfigs } from './environment';
 
 (globalThis as any).THREE = (globalThis as any).THREE || THREE;
 
@@ -21,20 +24,22 @@ export class BathroomScene {
   private viewComplete: (() => void) | null = null;
   private lastFrame = 0;
   private smoothAim: AimState = { x: 0, y: 0 };
-  private liquid: THREE.Mesh | null = null;
-  private splashes: THREE.InstancedMesh | null = null;
+  private effects: StreamEffects;
   private action = false;
   private power = 0;
-  private liquidStart = new THREE.Vector3();
-  private liquidEnd = new THREE.Vector3();
-  private liquidDirection = new THREE.Vector3();
-  private splashTransform = new THREE.Object3D();
   private introSound: ((sound: 'step' | 'door') => void) | null = null;
   private lastStep = -1;
   private doorSoundStage = 0;
   private wallMaterial: THREE.MeshStandardMaterial | null = null;
   private floorMaterial: THREE.MeshStandardMaterial | null = null;
   private ceilingLight: THREE.PointLight | null = null;
+  private floor: THREE.Mesh | null = null;
+  private walls: THREE.Mesh[] = [];
+  private accessories = new THREE.Group();
+  private nextEvent = 0;
+  private eventUntil = 0;
+  private eventType: 'door' | 'light' | 'vibration' = 'door';
+  private environmentSound: ((sound: 'door' | 'chime') => void) | null = null;
   private levelProps: THREE.Group[] = [];
   private level = 0;
   private targetRing: THREE.Mesh | null = null;
@@ -55,7 +60,8 @@ export class BathroomScene {
 
     this.buildRoom();
     this.buildHallway();
-    this.buildLiquid();
+    this.buildAccessories();
+    this.effects = new StreamEffects(this.scene);
     this.buildLevelProps();
     this.setLevel(0);
   }
@@ -84,7 +90,16 @@ export class BathroomScene {
     this.wallMaterial?.color.set(config.wall);
     this.floorMaterial?.color.set(config.floor);
     this.ceilingLight?.color.set(config.light);
-    this.targetRing?.scale.setScalar(config.target);
+    const environment = bathroomConfigs[this.level];
+    if (this.ceilingLight) this.ceilingLight.intensity = environment.lightIntensity;
+    if (this.floor) this.floor.scale.x = environment.roomWidth;
+    this.walls.forEach((wall, index) => { wall.position.x = (index === 0 ? -1 : 1) * 4.5 * environment.roomWidth; });
+    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.far = environment.fogDistance;
+    this.accessories.position.x = environment.objectOffset;
+    this.nextEvent = 0;
+    this.eventUntil = 0;
+    this.targetRing?.scale.set(config.target, config.target * 0.72, 1);
+    this.effects.setDifficulty(this.level);
     this.levelProps.forEach((group, candidate) => { group.visible = candidate === this.level; });
   }
 
@@ -121,38 +136,23 @@ export class BathroomScene {
 
   setAction(active: boolean, power = 0) {
     this.action = active;
-    this.power = power;
-    if (this.liquid) this.liquid.visible = active;
-    if (this.splashes) this.splashes.visible = active;
-  }
-
-  private buildLiquid() {
-    const material = new THREE.MeshStandardMaterial({ color: '#e9c94b', roughness: 0.25, transparent: true, opacity: 0.85 });
-    this.liquid = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.045, 1, 8), material);
-    this.liquid.visible = false;
-    this.scene.add(this.liquid);
-    this.splashes = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 6, 6), material, 8);
-    this.splashes.visible = false;
-    this.scene.add(this.splashes);
-  }
-
-  private updateLiquid(now: number) {
-    if (!this.action || !this.liquid || !this.splashes) return;
-    this.liquidStart.set(0, 1.4, -0.75);
-    this.liquidEnd.set(this.aim.x * 0.65, 0.88, -2 - this.aim.y * 0.55 - (this.power - 62) * 0.004);
-    this.liquidDirection.subVectors(this.liquidEnd, this.liquidStart);
-    this.liquid.position.copy(this.liquidStart).addScaledVector(this.liquidDirection, 0.5);
-    this.liquid.scale.set(1, this.liquidDirection.length(), 1);
-    this.liquid.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, this.liquidDirection.normalize());
-    for (let index = 0; index < 8; index++) {
-      const phase = ((now / 700 + index / 8) % 1);
-      const angle = index * 2.4;
-      this.splashTransform.position.set(this.liquidEnd.x + Math.cos(angle) * phase * 0.18, 0.9 + Math.sin(phase * Math.PI) * 0.16, this.liquidEnd.z + Math.sin(angle) * phase * 0.18);
-      this.splashTransform.scale.setScalar(1 - phase * 0.7);
-      this.splashTransform.updateMatrix();
-      this.splashes.setMatrixAt(index, this.splashTransform.matrix);
+    if (active) {
+      this.power = power;
+      this.effects.start(performance.now());
     }
-    this.splashes.instanceMatrix.needsUpdate = true;
+    else this.effects.stop(performance.now());
+  }
+
+  setImpactCallback(callback: (impact: Impact) => void) {
+    this.effects.setImpactCallback(callback);
+  }
+
+  setEnvironmentCallback(callback: (sound: 'door' | 'chime') => void) {
+    this.environmentSound = callback;
+  }
+
+  clearEffects() {
+    this.effects.clear();
   }
 
   startIntro(onComplete: () => void, onSound?: (sound: 'step' | 'door') => void) {
@@ -201,6 +201,32 @@ export class BathroomScene {
     this.scene.add(this.door);
   }
 
+  private buildAccessories() {
+    const metal = new THREE.MeshStandardMaterial({ color: '#77817c', metalness: 0.65, roughness: 0.38 });
+    const plastic = new THREE.MeshStandardMaterial({ color: '#dae0d8', roughness: 0.6 });
+    const dark = new THREE.MeshStandardMaterial({ color: '#424d49', roughness: 0.8 });
+    const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.22, 16), plastic);
+    roll.rotation.z = Math.PI / 2;
+    roll.position.set(-1.3, 1.15, -3.55);
+    this.accessories.add(roll);
+    const bin = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.17, 0.4, 12), metal);
+    bin.position.set(-1.6, 0.2, -3.1);
+    this.accessories.add(bin);
+    const brush = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.45, 8), dark);
+    brush.position.set(-0.95, 0.3, -2.8);
+    this.accessories.add(brush);
+    const brushBase = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.18, 12), metal);
+    brushBase.position.set(-0.95, 0.09, -2.8);
+    this.accessories.add(brushBase);
+    const dispenser = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, 0.1), plastic);
+    dispenser.position.set(1.95, 1.12, -3.05);
+    this.accessories.add(dispenser);
+    const freshener = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 0.08), dark);
+    freshener.position.set(-2.2, 1.95, -3.7);
+    this.accessories.add(freshener);
+    this.scene.add(this.accessories);
+  }
+
   private buildRoom() {
     const scene = this.scene;
     scene.background = new THREE.Color('#202729');
@@ -218,6 +244,7 @@ export class BathroomScene {
       new THREE.MeshStandardMaterial({ color: '#737D7A', roughness: 0.72, metalness: 0.05 }),
     );
     this.floorMaterial = floor.material;
+    this.floor = floor;
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0;
     floor.position.z = -0.8;
@@ -236,6 +263,7 @@ export class BathroomScene {
     rightWall.rotation.y = -Math.PI / 2;
     rightWall.position.x = 4.5;
     scene.add(rightWall);
+    this.walls.push(leftWall, rightWall);
 
     // Molduras y líneas de azulejos para dar escala al baño.
     const tileMaterial = new THREE.MeshStandardMaterial({ color: '#8D9691', roughness: 0.9 });
@@ -271,10 +299,11 @@ export class BathroomScene {
       new THREE.MeshStandardMaterial({ color: '#343D3B', roughness: 0.3 }),
     );
     opening.rotation.x = -Math.PI / 2;
+    opening.scale.y = 0.72;
     opening.position.set(0, 0.845, -2.0);
     scene.add(opening);
     this.targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.27, 0.29, 32),
+      new THREE.RingGeometry(0.355, 0.37, 32),
       new THREE.MeshBasicMaterial({ color: '#B7F34A', transparent: true, opacity: 0.65, side: THREE.DoubleSide }),
     );
     this.targetRing.rotation.x = -Math.PI / 2;
@@ -336,6 +365,21 @@ export class BathroomScene {
           : Math.max(target, this.viewProgress - delta / 1.2);
         const eased = this.viewProgress * this.viewProgress * (3 - 2 * this.viewProgress);
         this.camera.position.set(0, 1.62, 4.7 - eased * 5.35);
+        const environment = bathroomConfigs[this.level];
+        this.camera.position.x += Math.sin(now / 1700) * 0.006;
+        this.camera.position.y += Math.sin(now / 1200) * 0.008;
+        if (!this.nextEvent) this.nextEvent = now + environment.eventInterval * 1000;
+        if (now >= this.nextEvent) {
+          const events = ['door', 'light', 'vibration'] as const;
+          this.eventType = events[Math.floor(Math.random() * events.length)];
+          this.eventUntil = now + 1300;
+          this.nextEvent = now + (environment.eventInterval + Math.random() * 8) * 1000;
+          this.environmentSound?.(this.eventType === 'door' ? 'door' : 'chime');
+        }
+        const eventActive = now < this.eventUntil;
+        if (this.ceilingLight) this.ceilingLight.intensity = environment.lightIntensity * (eventActive && this.eventType === 'light' ? 0.55 + 0.45 * Math.abs(Math.sin(now / 80)) : 1);
+        if (eventActive && this.eventType === 'vibration') this.camera.position.x += Math.sin(now / 75) * environment.eventStrength;
+        if (this.door) this.door.rotation.y = eventActive && this.eventType === 'door' ? -0.2 * Math.sin((this.eventUntil - now) / 1300 * Math.PI) : 0;
         if (this.viewProgress === target && this.viewComplete) {
           const complete = this.viewComplete;
           this.viewComplete = null;
@@ -349,11 +393,13 @@ export class BathroomScene {
       this.camera.rotation.y += this.smoothAim.x * 0.12 * eased;
       this.camera.rotation.x += this.smoothAim.y * 0.08 * eased;
       this.camera.rotation.z = Math.sin(now / 800) * levels[this.level].sway * eased;
-      this.updateLiquid(now);
+      this.camera.rotation.z += Math.sin(now / 1800) * 0.002;
+      const impact = this.effects.update(now, delta, this.aim, this.power, levels[this.level].target);
       if (this.reticleCallback && this.introStart === null && this.viewProgress === 1 && now - this.lastReticleUpdate > 50) {
         this.lastReticleUpdate = now;
         this.camera.updateMatrixWorld();
-        this.projectedImpact.set(this.aim.x * 0.65, 0.88, -2 - this.aim.y * 0.55 - (this.power - 62) * 0.004).project(this.camera);
+        const position = this.action && impact ? impact.position : classifyImpact(this.aim.x * 0.85, -2 - this.aim.y * 0.7 - (this.power - 62) * 0.004, 1, levels[this.level].target).position;
+        this.projectedImpact.set(position.x, position.y, position.z).project(this.camera);
         this.reticleCallback((this.projectedImpact.x + 1) / 2, (1 - this.projectedImpact.y) / 2);
       }
       this.renderer.render(this.scene, this.camera);
@@ -369,6 +415,7 @@ export class BathroomScene {
     const materials = new Set<THREE.Material>();
     this.scene.traverse((object) => {
       if (object instanceof THREE.Mesh) {
+        if (object instanceof THREE.InstancedMesh) object.dispose();
         geometries.add(object.geometry);
         const entries = Array.isArray(object.material) ? object.material : [object.material];
         entries.forEach((material) => materials.add(material));
