@@ -9,6 +9,7 @@ import {
   Platform,
   Animated,
   AppState,
+  ScrollView,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GLView } from 'expo-gl';
@@ -18,6 +19,7 @@ import { BathroomScene } from './src/game/BathroomScene';
 import { AimState, MotionSample, normalizeAim } from './src/game/aim';
 import { AudioManager } from './src/audio/AudioManager';
 import { levelForScore, levels, loadProgress, saveProgress, type Progress } from './src/game/progression';
+import { calculateResult, newGameStats, recordImpact } from './src/game/score';
 
 type GameMode = 'intro' | 'ready' | 'transition' | 'playing' | 'action' | 'paused' | 'result';
 
@@ -44,11 +46,22 @@ export default function App() {
   const audioRef = useRef<AudioManager | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [musicVolume, setMusicVolume] = useState(0.5);
+  const [musicVolume, setMusicVolume] = useState(0.2);
+  const [ambientVolume, setAmbientVolume] = useState(0.5);
   const [effectsVolume, setEffectsVolume] = useState(0.7);
+  const [sensitivity, setSensitivity] = useState(1);
+  const [deadZone, setDeadZone] = useState(0.035);
+  const [smoothing, setSmoothing] = useState(1);
+  const [invertX, setInvertX] = useState(false);
+  const [invertY, setInvertY] = useState(false);
+  const controlSettings = useRef({ sensitivity, deadZone, smoothing, invertX, invertY });
   const actionStarted = useRef(0);
-  const actionTotal = useRef(0);
-  const actionSamples = useRef(0);
+  const gameStats = useRef(newGameStats());
+  const stabilityRef = useRef(100);
+  const lastImpactSound = useRef(0);
+  const [cleanliness, setCleanliness] = useState(100);
+  const [impactAccuracy, setImpactAccuracy] = useState(0);
+  const [resultDetails, setResultDetails] = useState<ReturnType<typeof calculateResult> | null>(null);
   const [remaining, setRemaining] = useState(5);
   const [reticle, setReticle] = useState({ x: 0.5, y: 0.5 });
   const [stability, setStability] = useState(100);
@@ -83,6 +96,7 @@ export default function App() {
     audioRef.current = audio;
     audio.setLevel(levelForScore(progressRef.current.total));
     audio.play('ambient');
+    audio.play('music');
     return () => {
       audioRef.current = null;
       audio.dispose();
@@ -90,8 +104,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    audioRef.current?.setVolumes(musicVolume, effectsVolume, muted);
-  }, [musicVolume, effectsVolume, muted]);
+    audioRef.current?.setVolumes(musicVolume, ambientVolume, effectsVolume, muted);
+  }, [musicVolume, ambientVolume, effectsVolume, muted]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -101,6 +115,10 @@ export default function App() {
     powerRef.current = power;
     sceneRef.current?.setPower(power);
   }, [power]);
+
+  useEffect(() => { stabilityRef.current = stability; }, [stability]);
+
+  useEffect(() => { controlSettings.current = { sensitivity, deadZone, smoothing, invertX, invertY }; }, [sensitivity, deadZone, smoothing, invertX, invertY]);
 
   useEffect(() => {
     if (Platform.OS === 'web') {
@@ -139,7 +157,8 @@ export default function App() {
       latestSample.current = sample;
       if (neutral.current && (modeRef.current === 'playing' || modeRef.current === 'action')) {
         const difficulty = levels[levelForScore(progressRef.current.total)];
-        const next = normalizeAim(sample, neutral.current, aimRef.current, difficulty.sensitivity, difficulty.smoothing);
+        const settings = controlSettings.current;
+        const next = normalizeAim(sample, neutral.current, aimRef.current, difficulty.sensitivity * settings.sensitivity, clamp(difficulty.smoothing * settings.smoothing, 0.03, 1), settings.deadZone, settings.invertX, settings.invertY);
         setStability(Math.round(clamp(100 - Math.hypot(next.x - aimRef.current.x, next.y - aimRef.current.y) * 250, 0, 100)));
         aimRef.current = next;
         setAim(next);
@@ -220,8 +239,9 @@ export default function App() {
     modeRef.current = 'result';
     sceneRef.current?.setAction(false);
     audioRef.current?.stop('liquid');
-    const average = actionSamples.current ? actionTotal.current / actionSamples.current : 0;
-    const result = Math.round(average * Math.min(1, (Date.now() - actionStarted.current) / 5000));
+    const details = calculateResult(gameStats.current, (Date.now() - actionStarted.current) / 1000, powerRef.current);
+    const result = details.score;
+    setResultDetails(details);
     audioRef.current?.playResult(result);
     const previous = progressRef.current;
     const next = { total: previous.total + result, record: Math.max(previous.record, result) };
@@ -244,7 +264,7 @@ export default function App() {
     }
     setScore(result);
     setMode('result');
-    setMessage(result >= 80 ? '¡PRECISIÓN LEGENDARIA!' : result >= 50 ? 'BASTANTE DECENTE' : 'MISIÓN COMPLICADA');
+    setMessage(details.evaluation);
     if (Platform.OS !== 'web') await Haptics.notificationAsync(
       result >= 70 ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Warning,
     );
@@ -254,9 +274,11 @@ export default function App() {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'background') {
         audioRef.current?.stop('ambient');
+        audioRef.current?.stop('music');
         if (modeRef.current === 'action') void finishAction();
       } else if (state === 'active') {
         audioRef.current?.play('ambient');
+        audioRef.current?.play('music');
       }
     });
     return () => subscription.remove();
@@ -265,12 +287,6 @@ export default function App() {
   useEffect(() => {
     if (mode !== 'action') return;
     const timer = setInterval(() => {
-      const distance = Math.sqrt(aimRef.current.x ** 2 + aimRef.current.y ** 2);
-      const difficulty = levels[levelForScore(progressRef.current.total)];
-      const accuracy = clamp(100 - distance * 72 / difficulty.target, 0, 100);
-      const powerFactor = 1 - Math.abs(powerRef.current - 62) / 100;
-      actionTotal.current += accuracy * Math.max(0.2, powerFactor);
-      actionSamples.current += 1;
       const seconds = Math.max(0, 5 - (Date.now() - actionStarted.current) / 1000);
       setRemaining(seconds);
       if (seconds === 0) void finishAction();
@@ -282,8 +298,9 @@ export default function App() {
     if (mode !== 'playing') return;
     chargingRef.current = false;
     setCharging(false);
-    actionTotal.current = 0;
-    actionSamples.current = 0;
+    gameStats.current = newGameStats();
+    setCleanliness(100);
+    setImpactAccuracy(0);
     actionStarted.current = Date.now();
     setRemaining(5);
     modeRef.current = 'action';
@@ -297,6 +314,8 @@ export default function App() {
     setPower(0);
     setCharging(false);
     setScore(null);
+    setResultDetails(null);
+    setCleanliness(100);
     setMode('ready');
     setCalibrated(false);
     neutral.current = null;
@@ -306,6 +325,7 @@ export default function App() {
     setMessage('CALIBRA PARA COMENZAR');
     setAnnouncement('');
     sceneRef.current?.setView('front');
+    sceneRef.current?.clearEffects();
   };
 
   const onContextCreate = async (gl: any) => {
@@ -316,6 +336,18 @@ export default function App() {
     scene.setAim(aimRef.current);
     scene.setPower(powerRef.current);
     scene.setReticleCallback((x, y) => setReticle({ x, y }));
+    scene.setImpactCallback((impact) => {
+      if (modeRef.current !== 'action') return;
+      recordImpact(gameStats.current, impact, stabilityRef.current);
+      audioRef.current?.setFlowIntensity(impact.intensity);
+      setCleanliness(Math.max(0, Math.round(100 - gameStats.current.dirt * 4)));
+      setImpactAccuracy(Math.round(gameStats.current.inside / gameStats.current.impacts * 100));
+      if (Date.now() - lastImpactSound.current > 650) {
+        lastImpactSound.current = Date.now();
+        audioRef.current?.playImpact(impact.surface, impact.intensity);
+      }
+    });
+    scene.setEnvironmentCallback((sound) => audioRef.current?.play(sound));
     scene.startIntro(() => setMode('ready'), (sound) => audioRef.current?.play(sound));
     scene.start();
   };
@@ -354,11 +386,17 @@ export default function App() {
           </Pressable>
         </View>
 
-        {settingsOpen && <View style={styles.settings}>
+        {settingsOpen && <ScrollView style={styles.settings} contentContainerStyle={styles.settingsContent}>
           <Pressable onPress={() => setMuted((value) => !value)}><Text style={styles.settingsText}>{muted ? 'ACTIVAR SONIDO' : 'SILENCIAR'}</Text></Pressable>
-          <Pressable onPress={() => setMusicVolume((value) => value >= 1 ? 0 : Math.min(1, value + 0.25))}><Text style={styles.settingsText}>AMBIENTE {Math.round(musicVolume * 100)}%</Text></Pressable>
+          <Pressable onPress={() => setMusicVolume((value) => value >= 1 ? 0 : Math.min(1, value + 0.25))}><Text style={styles.settingsText}>MÚSICA {Math.round(musicVolume * 100)}%</Text></Pressable>
+          <Pressable onPress={() => setAmbientVolume((value) => value >= 1 ? 0 : Math.min(1, value + 0.25))}><Text style={styles.settingsText}>AMBIENTE {Math.round(ambientVolume * 100)}%</Text></Pressable>
           <Pressable onPress={() => setEffectsVolume((value) => value >= 1 ? 0 : Math.min(1, value + 0.25))}><Text style={styles.settingsText}>EFECTOS {Math.round(effectsVolume * 100)}%</Text></Pressable>
-        </View>}
+          <Pressable onPress={() => setSensitivity((value) => value >= 1.5 ? 0.5 : value + 0.25)}><Text style={styles.settingsText}>SENSIBILIDAD {Math.round(sensitivity * 100)}%</Text></Pressable>
+          <Pressable onPress={() => setDeadZone((value) => value >= 0.1 ? 0 : value === 0 ? 0.035 : 0.1)}><Text style={styles.settingsText}>ZONA MUERTA {Math.round(deadZone * 100)}%</Text></Pressable>
+          <Pressable onPress={() => setSmoothing((value) => value >= 1.5 ? 0.5 : value + 0.5)}><Text style={styles.settingsText}>RESPUESTA {Math.round(smoothing * 100)}%</Text></Pressable>
+          <Pressable onPress={() => setInvertX((value) => !value)}><Text style={styles.settingsText}>INVERTIR HORIZONTAL {invertX ? 'SÍ' : 'NO'}</Text></Pressable>
+          <Pressable onPress={() => setInvertY((value) => !value)}><Text style={styles.settingsText}>INVERTIR VERTICAL {invertY ? 'SÍ' : 'NO'}</Text></Pressable>
+        </ScrollView>}
 
         {mode !== 'intro' && <View style={styles.objective}>
           <Text style={styles.objectiveLabel}>NIVEL {levelForScore(progress.total) + 1} · {levels[levelForScore(progress.total)].name.toUpperCase()}</Text>
@@ -378,7 +416,7 @@ export default function App() {
             </View>
             <View style={styles.metric}>
               <Text style={styles.metricLabel}>PRECISIÓN</Text>
-              <Text style={styles.metricValue}>{Math.round(clamp(100 - Math.hypot(aim.x, aim.y) * 72 / levels[levelForScore(progress.total)].target, 0, 100))}%</Text>
+              <Text style={styles.metricValue}>{mode === 'action' ? impactAccuracy : Math.round(clamp(100 - Math.hypot(aim.x, aim.y) * 72 / levels[levelForScore(progress.total)].target, 0, 100))}%</Text>
             </View>
           </View>
           <View style={styles.powerTrack}>
@@ -386,6 +424,7 @@ export default function App() {
             <View style={styles.powerTarget} />
           </View></>}
           <Text style={styles.message}>{mode === 'ready' && progressStatus === 'error' ? 'NO SE PUDO CARGAR EL PROGRESO' : message}</Text>
+          {(mode === 'playing' || mode === 'action') && <Text style={styles.message}>LIMPIEZA {cleanliness}%</Text>}
 
           {mode === 'ready' && (
             <Pressable
@@ -419,10 +458,10 @@ export default function App() {
           )}
 
           {mode === 'action' && (
-            <Pressable style={styles.fireButton} onPress={finishAction}>
+            <View style={styles.controlsRow}><Pressable style={styles.secondaryButton} onPress={recenter}><Text style={styles.secondaryButtonText}>↺ RECENTRAR</Text></Pressable><Pressable style={styles.fireButton} onPress={finishAction}>
               <Text style={styles.fireButtonText}>STOP</Text>
               <Text style={styles.chargeSubtext}>{remaining.toFixed(1)} s</Text>
-            </Pressable>
+            </Pressable></View>
           )}
 
           {mode === 'result' && (
@@ -437,6 +476,7 @@ export default function App() {
             </View></>
           )}
           {mode === 'result' && <Text style={styles.message}>RÉCORD: {progress.record}</Text>}
+          {mode === 'result' && resultDetails && <Text style={styles.message}>PRECISIÓN {resultDetails.accuracy}% · DENTRO {resultDetails.inside} · FUERA {resultDetails.outside} · LIMPIEZA {resultDetails.cleanliness}% · CONTROL {resultDetails.stability}% · {resultDetails.seconds.toFixed(1)} s</Text>}
           <Text style={styles.footer}>SIMULACIÓN ARCADE · TODO BAJO CONTROL (CASI)</Text>
           </>}
         </View>
@@ -455,7 +495,8 @@ const styles = StyleSheet.create({
   statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#171D1D', borderColor: '#3B4541', borderWidth: 1, borderRadius: 30, paddingHorizontal: 10, paddingVertical: 7 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   statusText: { color: '#D8DFD8', fontSize: 9, fontWeight: '800', letterSpacing: 1 },
-  settings: { alignSelf: 'flex-end', backgroundColor: '#171D1D', padding: 14, gap: 14, borderRadius: 8 },
+  settings: { position: 'absolute', right: 20, top: 60, maxHeight: '55%', backgroundColor: '#171D1D', borderRadius: 8, zIndex: 10 },
+  settingsContent: { padding: 14, gap: 14 },
   settingsText: { color: '#F5F5F0', fontSize: 11, fontWeight: '800' },
   transitionOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#15191A', justifyContent: 'center', alignItems: 'center', padding: 28 },
   transitionText: { color: '#B7F34A', fontSize: 22, fontWeight: '900', textAlign: 'center' },

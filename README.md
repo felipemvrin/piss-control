@@ -4,7 +4,7 @@ Prototipo de juego arcade en primera persona para dispositivos móviles. El obje
 
 ## Estado del proyecto
 
-La versión 0.2 añade una caminata inicial, transición hacia la taza, acción temporizada con líquido y salpicaduras, audio sintético y siete variantes de baño desbloqueables. La escena sigue construida con geometrías simples; los controles, el rendimiento y el equilibrio necesitan pruebas en dispositivos físicos.
+El juego incluye caminata inicial, transición hacia la taza, flujo procedural, impactos por superficie, manchas persistentes durante el intento y siete variantes de baño desbloqueables. La escena y las colisiones son aproximaciones construidas con geometrías simples; los controles, el rendimiento y el equilibrio necesitan pruebas en dispositivos físicos.
 
 ## Tecnologías
 
@@ -40,7 +40,9 @@ Abre la dirección local que muestra Expo. Espera la caminata o pulsa **SALTAR I
 npm start
 ```
 
-Abre el proyecto en un dispositivo compatible con Expo Go o utiliza una compilación de desarrollo. Mantén el teléfono en posición vertical y pulsa **CALIBRAR Y JUGAR**. Inclina el dispositivo para apuntar, mantén **MANTENER** para cargar y pulsa **GO**. Usa **STOP** para terminar antes o espera cinco segundos. Utiliza **RECENTRAR** si la posición neutral se desplaza. El menú **AUDIO** permite silenciar y regular por separado el ambiente y los efectos.
+Abre el proyecto en un dispositivo compatible con Expo Go o utiliza una compilación de desarrollo. Mantén el teléfono en posición vertical y pulsa **CALIBRAR Y JUGAR**. Inclina el dispositivo para apuntar, mantén **MANTENER** para cargar y pulsa **GO**. Usa **STOP** para terminar antes o espera cinco segundos. Utiliza **RECENTRAR** si la posición neutral se desplaza. El menú **AUDIO** permite silenciar y ajustar música, ambiente y efectos; también permite ajustar sensibilidad, zona muerta, respuesta e inversión de ejes.
+
+Los impactos en agua, borde, asiento, exterior, base y suelo producen respuestas distintas. Las manchas se conservan hasta el siguiente intento. El resultado combina precisión, limpieza, estabilidad, potencia y tiempo; las salpicaduras y marcas usan piscinas limitadas.
 
 Los puntos se acumulan entre partidas y desbloquean el siguiente baño al terminar el desafío. El récord y el progreso se guardan localmente; desinstalar o borrar los datos de la aplicación puede eliminarlos.
 
@@ -71,10 +73,11 @@ Pruebas manuales en iOS y Android:
 
 1. Abrir en vertical, comprobar caminata, pasos y puerta, y repetir usando **SALTAR INTRO**.
 2. Calibrar, inclinar el teléfono en ambos ejes y verificar que **RECENTRAR** devuelve la mira al centro sin inversiones.
-3. Cargar potencia, pulsar **GO**, mover la mira durante la acción y comprobar que el líquido la sigue; probar tanto **STOP** como el final automático.
+3. Cargar potencia, pulsar **GO**, mover la mira durante la acción y comprobar que el líquido la sigue; probar tanto **STOP** como el final automático. Recalibrar durante el flujo y comprobar los ajustes de inversión y sensibilidad.
 4. Comprobar resultado, sonido y respuesta háptica; desbloquear un baño y verificar que la transición ocurre después del resultado.
 5. Cerrar y abrir la aplicación para comprobar el nivel, los puntos y el récord; comprobar silencio y volúmenes del menú de audio.
-6. Mandar la aplicación a segundo plano durante la acción y volver; comprobar que no queda sonido continuo. Observar fluidez, temperatura y consumo en una partida prolongada.
+6. Impactar dentro y fuera de la taza, verificar que las manchas permanecen después de **STOP** y que desaparecen al iniciar otro intento.
+7. Mandar la aplicación a segundo plano durante la acción y volver; comprobar que no queda sonido continuo. Observar fluidez, temperatura y consumo en una partida prolongada.
 
 ## Estructura
 
@@ -83,6 +86,10 @@ App.tsx                    Estado del juego, controles y pantalla
 src/game/aim.ts            Normalización del movimiento y la mira
 src/game/BathroomScene.ts  Escena 3D y renderizado
 src/game/progression.ts    Niveles, dificultad y progreso persistente
+src/game/environment.ts    Iluminación, espacio y eventos por escenario
+src/game/streamPhysics.ts  Trayectoria, ruido e impactos simplificados
+src/game/StreamEffects.ts  Flujo, gotas y manchas reutilizables
+src/game/score.ts          Estadísticas y cálculo del resultado
 src/audio/AudioManager.ts  Reproductores y controles de audio
 assets/audio/              Efectos sintéticos originales
 tests/game.test.cjs        Pruebas de lógica y persistencia
@@ -94,7 +101,7 @@ app.json                   Configuración de Expo y permisos
 - Ajustar la sensibilidad y calibración del movimiento en dispositivos reales.
 - Equilibrar la puntuación y la mecánica de potencia.
 - Sustituir las geometrías provisionales por recursos 3D optimizados cuando corresponda.
-- Ampliar la biblioteca de sonidos: actualmente se usan cinco efectos sintéticos, sin música ni efectos cómicos aleatorios específicos.
+- Sustituir o ampliar los sonidos sintéticos originales con una biblioteca de efectos más expresiva y con licencia apropiada.
 - Medir los 60 FPS y ajustar la dificultad y la sincronización de audio en iPhone y Android reales.
 
 Expo recomienda actualmente React Native 0.86.3, TypeScript ~6.0.3 y expo-status-bar ~57.0.1, mientras el proyecto conserva sus versiones anteriores. No ejecutes `npx expo install --fix` sin revisar los cambios propuestos: puede actualizar dependencias y configuración del proyecto. La compatibilidad nativa de estas versiones todavía requiere verificación.
